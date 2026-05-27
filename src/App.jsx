@@ -1,8 +1,5 @@
 import { useState, useRef, useEffect } from "react";
 
-const HUBSPOT_TOKEN = import.meta.env.VITE_HUBSPOT_TOKEN;
-const ANTHROPIC_KEY = import.meta.env.VITE_ANTHROPIC_KEY;
-
 // ─── DESIGN TOKENS ───────────────────────────────────────────────────────────
 const C = {
   bg: "#F4EFE7", surface: "#EDE6DC", surfaceAlt: "#E5DDD3",
@@ -18,13 +15,13 @@ const C = {
 const FONTS = `@import url('https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600&display=swap');`;
 
 const STAGES = [
-  { id: 0, label: "Importado",        hs: "appointmentscheduled", color: C.textMuted },
-  { id: 1, label: "Triagem",          hs: "qualifiedtobuy",       color: C.blue },
-  { id: 2, label: "Tensão Mapeada",   hs: "presentationscheduled",color: C.amber },
-  { id: 3, label: "Abordagem",        hs: "decisionmakerboughtin",color: C.accent },
-  { id: 4, label: "Conversa Ativa",   hs: "contractsent",         color: C.green },
-  { id: 5, label: "Reunião",          hs: "closedwon",            color: "#9B7FD4" },
-  { id: 6, label: "Proposta/Nurturing",hs:"closedlost",           color: C.accentDim },
+  { id: 0, label: "Importado",         hs: "appointmentscheduled", color: C.textMuted },
+  { id: 1, label: "Triagem",           hs: "qualifiedtobuy",       color: C.blue },
+  { id: 2, label: "Tensão Mapeada",    hs: "presentationscheduled",color: C.amber },
+  { id: 3, label: "Abordagem",         hs: "decisionmakerboughtin",color: C.accent },
+  { id: 4, label: "Conversa Ativa",    hs: "contractsent",         color: C.green },
+  { id: 5, label: "Reunião",           hs: "closedwon",            color: "#9B7FD4" },
+  { id: 6, label: "Proposta/Nurturing",hs: "closedlost",           color: C.accentDim },
 ];
 
 const SEGMENTS  = ["D2C em platô","Em transição","Serviços","Familiar","Indefinido"];
@@ -51,7 +48,22 @@ function calcScore(lead) {
   return s;
 }
 
+// ─── API LOCAL ───────────────────────────────────────────────────────────────
+async function apiGetLeads() {
+  const r = await fetch("/api/leads");
+  return r.json();
+}
+
+async function apiSaveLeads(leads) {
+  await fetch("/api/leads", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(leads),
+  });
+}
+
 // ─── HUBSPOT API ─────────────────────────────────────────────────────────────
+const HUBSPOT_TOKEN = import.meta.env.VITE_HUBSPOT_TOKEN;
 const HS = "https://api.hubapi.com";
 const hsHeaders = {
   "Content-Type": "application/json",
@@ -82,11 +94,11 @@ async function hsCreateDeal(lead, contactId) {
     method: "POST", headers: hsHeaders,
     body: JSON.stringify({
       properties: {
-        dealname:   `${lead.nome} | ${lead.empresa}`,
-        dealstage:  stage?.hs || "appointmentscheduled",
-        pipeline:   "default",
+        dealname:    `${lead.nome} | ${lead.empresa}`,
+        dealstage:   stage?.hs || "appointmentscheduled",
+        pipeline:    "default",
         description: `Score fit: ${lead.score}/10 | ${lead.segmento} | ${lead.tensao || ""}`,
-        closedate:  lead.proximaAcao ? new Date(lead.proximaAcao).getTime() : undefined,
+        closedate:   lead.proximaAcao ? new Date(lead.proximaAcao).getTime() : undefined,
       },
     }),
   });
@@ -126,41 +138,34 @@ async function hsUpdateDeal(dealId, lead) {
     method: "PATCH", headers: hsHeaders,
     body: JSON.stringify({
       properties: {
-        dealstage: stage?.hs || "appointmentscheduled",
+        dealstage:   stage?.hs || "appointmentscheduled",
         description: `Score fit: ${lead.score}/10 | ${lead.segmento} | ${lead.tensao || ""}`,
       },
     }),
   });
 }
 
-// ─── CLAUDE API ──────────────────────────────────────────────────────────────
-async function callClaude(messages, system) {
-  const body = { model: "claude-haiku-4-5", max_tokens: 1000, system, messages };
-  console.log('Enviando para API:', JSON.stringify(body).slice(0, 200));
-  const r = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-api-key": ANTHROPIC_KEY,
-      "anthropic-version": "2023-06-01",
-      "anthropic-dangerous-direct-browser-access": "true"
-    },
-    body: JSON.stringify(body)
-  });
-  const data = await r.json();
-  console.log('Resposta API:', JSON.stringify(data).slice(0, 300));
-  return data.content?.find(b => b.type === "text")?.text || "";
+// ─── CSV PARSER (LinkedIn export) ────────────────────────────────────────────
+function parseCSVLine(line) {
+  const result = [];
+  let cur = "", inQ = false;
+  for (const ch of line) {
+    if (ch === '"') { inQ = !inQ; }
+    else if (ch === ',' && !inQ) { result.push(cur.trim()); cur = ""; }
+    else cur += ch;
+  }
+  result.push(cur.trim());
+  return result;
 }
 
-// ─── CSV PARSER ──────────────────────────────────────────────────────────────
 function parseLinkedInCSV(text) {
   const lines = text.trim().split("\n").slice(3);
   if (lines.length < 2) return [];
-  const headers = lines[0].split(",").map(h => h.replace(/"/g,"").trim().toLowerCase());
+  const headers = parseCSVLine(lines[0]).map(h => h.toLowerCase());
   return lines.slice(1).map((line, i) => {
-    const vals = line.match(/(".*?"|[^,]+)(?=,|$)/g) || [];
+    const vals = parseCSVLine(line);
     const obj = {};
-    headers.forEach((h, idx) => { obj[h] = (vals[idx]||"").replace(/"/g,"").trim(); });
+    headers.forEach((h, idx) => { obj[h] = vals[idx] || ""; });
     const lead = {
       id: `lead_${Date.now()}_${i}`,
       nome: obj["first name"] ? `${obj["first name"]} ${obj["last name"]||""}`.trim() : obj["name"]||obj["nome"]||"—",
@@ -175,6 +180,42 @@ function parseLinkedInCSV(text) {
     lead.score = calcScore(lead);
     return lead;
   }).filter(l => l.nome !== "—");
+}
+
+// ─── PROMPT TEMPLATES ────────────────────────────────────────────────────────
+function promptQualificar(l) {
+  return `Analise este lead do LinkedIn para a Casa Circe (consultoria de estratégia de marca + marketing digital, clientes D2C R$5M–100M).
+
+Nome: ${l.nome}
+Cargo: ${l.cargo}
+Empresa: ${l.empresa}
+Setor atual: ${l.setor}
+
+Retorne SOMENTE JSON válido, sem markdown:
+{"segmento":"D2C em platô"|"Em transição"|"Serviços"|"Familiar"|"Indefinido","setor":"Beleza"|"SaaS"|"D2C"|"Serviços"|"Saúde"|"Tecnologia"|"Varejo"|"Outro","faturamento":"< R$ 5M"|"R$ 5M–20M"|"R$ 20M–100M"|"> R$ 100M","tensao":"hipótese de tensão específica em 1 frase","fitRationale":"justificativa do fit em 2 linhas"}`;
+}
+
+function promptAbordagem(l) {
+  return `Gere uma mensagem de abordagem no LinkedIn para:
+
+Nome: ${l.nome}
+Cargo: ${l.cargo}
+Empresa: ${l.empresa}
+Segmento: ${l.segmento}
+Tensão: ${l.tensao}
+Quem envia: ${l.conexao === "Nathalia" ? "Nathalia Pivati" : "Marina Maia Ribeiro"} da Casa Circe
+
+Regras: Direta, sem bajulação, sem "parabéns pelo conteúdo". Referência específica ao perfil ou empresa. Sem pitch, sem proposta, sem preço. Tensão implícita, nunca diagnóstico dado. Máx 5 linhas. Objetivo: gerar resposta.`;
+}
+
+function promptBriefing(l) {
+  return `Prepare o briefing de primeira reunião para:
+
+${l.nome} | ${l.cargo} | ${l.empresa}
+Segmento: ${l.segmento} | Setor: ${l.setor}
+Tensão: ${l.tensao}
+
+Inclua: hipótese de espiral (Verdade / Tensão / Promessa preliminar), 4 perguntas extratoras, referências de mercado do setor, encaminhamento para Diagnóstico Estratégico (R$4k–6k, 3–4 semanas).`;
 }
 
 // ─── STYLES ──────────────────────────────────────────────────────────────────
@@ -280,40 +321,37 @@ td{padding:9px 14px;border-bottom:1px solid ${C.border}22;vertical-align:middle;
 .modal-btns{display:flex;gap:10px;justify-content:center;margin-top:4px;}
 .modal-btn{flex:1;padding:10px 0;border-radius:6px;font-size:13px;font-family:'Geist',sans-serif;font-weight:500;cursor:pointer;border:1px solid ${C.border};background:${C.surfaceAlt};color:${C.textDim};transition:all .15s;}
 .modal-btn:hover{background:${C.accentBg};border-color:${C.accent};color:${C.accent};}
+.prompt-box{background:${C.surfaceAlt};border:1px solid ${C.border};border-radius:4px;padding:10px;font-size:11px;color:${C.textDim};white-space:pre-wrap;line-height:1.5;max-height:160px;overflow-y:auto;font-family:monospace;}
+.claude-workspace{background:${C.accentBg};border:1px solid ${C.accentDim}44;border-radius:6px;padding:12px;display:flex;flex-direction:column;gap:8px;}
+.cw-label{font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:${C.accentDim};font-weight:600;}
 `;
 
 // ─── MAIN ────────────────────────────────────────────────────────────────────
 export default function CasaCirceCRM() {
-  const [leads, setLeads]         = useState(() => {
-    try {
-      const saved = localStorage.getItem("casacirce-leads");
-      return saved ? JSON.parse(saved) : [];
-    } catch { return []; }
-  });
-  const [selected, setSelected]   = useState(null);
-  const [filterStage, setFilter]  = useState(null);
-  const [search, setSearch]       = useState("");
-  const [tab, setTab]             = useState("perfil");
-  const [aiOut, setAiOut]         = useState({});
-  const [aiLoad, setAiLoad]       = useState({});
-  const [hsLoad, setHsLoad]       = useState(false);
-  const [toast, setToast]         = useState(null);
-  const [bulkProgress, setBulkProgress] = useState(null);
-  const [filterScore, setFilterScore]   = useState("all");
-  const [csvPending, setCsvPending]     = useState(null);
-  const fileRef = useRef();
-  const bulkCancelRef = useRef(false);
+  const [leads, setLeads]       = useState([]);
+  const [loading, setLoading]   = useState(true);
+  const [selected, setSelected] = useState(null);
+  const [filterStage, setFilter] = useState(null);
+  const [search, setSearch]     = useState("");
+  const [tab, setTab]           = useState("perfil");
+  const [aiOut, setAiOut]       = useState({});
+  const [hsLoad, setHsLoad]     = useState(false);
+  const [toast, setToast]       = useState(null);
+  const [filterScore, setFilterScore] = useState("all");
+  const [csvPending, setCsvPending]   = useState(null);
 
-  // Migração única: seta conexao="Nathalia" em todos os leads já salvos
+  // Claude workspace state (prompt + response per action)
+  const [cwAction, setCwAction]     = useState(null); // 'qualify' | 'approach' | 'briefing'
+  const [cwPrompt, setCwPrompt]     = useState("");
+  const [cwResponse, setCwResponse] = useState("");
+
+  const fileRef = useRef();
+
+  // Carregar leads do servidor na inicialização
   useEffect(() => {
-    if (localStorage.getItem("casacirce-migrated-conexao-v1")) return;
-    setLeads(prev => {
-      if (prev.length === 0) return prev;
-      const migrated = prev.map(l => ({ ...l, conexao: "Nathalia" }));
-      localStorage.setItem("casacirce-leads", JSON.stringify(migrated));
-      localStorage.setItem("casacirce-migrated-conexao-v1", "1");
-      return migrated;
-    });
+    apiGetLeads()
+      .then(data => { setLeads(data); setLoading(false); })
+      .catch(() => setLoading(false));
   }, []);
 
   const lead = leads.find(l => l.id === selected);
@@ -325,15 +363,14 @@ export default function CasaCirceCRM() {
 
   function updateLead(id, patch) {
     setLeads(prev => {
-      const updatedLeads = prev.map(l => {
+      const next = prev.map(l => {
         if (l.id !== id) return l;
         const u = { ...l, ...patch };
         u.score = calcScore(u);
         return u;
       });
-      localStorage.setItem("casacirce-leads", JSON.stringify(updatedLeads));
-      console.log("salvando:", updatedLeads.length);
-      return updatedLeads;
+      apiSaveLeads(next).catch(console.error);
+      return next;
     });
   }
 
@@ -353,35 +390,6 @@ export default function CasaCirceCRM() {
   const stageCounts = STAGES.map(s => ({ ...s, count: leads.filter(l => l.estagio === s.id).length }));
   const scoreColor  = s => s >= 8 ? C.green : s >= 5 ? C.amber : C.red;
 
-  // Bulk qualification
-  const qualifyAll = async () => {
-    const queue = leads.filter(l => l.estagio === 0);
-    if (queue.length === 0) return showToast("Nenhum lead no estágio Importado.", "err");
-    bulkCancelRef.current = false;
-    setBulkProgress({ current: 0, total: queue.length });
-    for (let i = 0; i < queue.length; i++) {
-      if (bulkCancelRef.current) break;
-      setBulkProgress({ current: i + 1, total: queue.length });
-      const l = queue[i];
-      try {
-        const text = await callClaude([{ role: "user", content:
-          `Analise este lead do LinkedIn para a Casa Circe (consultoria estratégia de marca + marketing digital, clientes D2C R$5M-100M).\n\nNome: ${l.nome}\nCargo: ${l.cargo}\nEmpresa: ${l.empresa}\nSetor informado: ${l.setor}\n\nRetorne SOMENTE JSON válido:\n{"segmento":"D2C em platô"|"Em transição"|"Serviços"|"Familiar"|"Indefinido","setor":"Beleza"|"SaaS"|"D2C"|"Serviços"|"Saúde"|"Tecnologia"|"Varejo"|"Outro","faturamento":"< R$ 5M"|"R$ 5M–20M"|"R$ 20M–100M"|"> R$ 100M","tensao":"hipótese específica 1 frase","fitRationale":"justificativa 2 linhas"}`
-        }], "Analista estratégico Casa Circe. SOMENTE JSON válido, sem markdown.");
-        const parsed = JSON.parse(text.replace(/```json|```/g, "").trim());
-        updateLead(l.id, {
-          segmento: parsed.segmento || l.segmento,
-          setor:    parsed.setor    || l.setor,
-          faturamento: parsed.faturamento || l.faturamento,
-          tensao:   parsed.tensao   || TENSIONS[parsed.segmento] || "",
-          estagio:  Math.max(l.estagio, 2),
-        });
-      } catch (e) { console.error(`[qualifyAll] erro no lead ${l.nome}:`, e?.message || e); }
-    }
-    setBulkProgress(null);
-    if (!bulkCancelRef.current) showToast("Qualificação concluída.");
-    else showToast("Qualificação interrompida.", "err");
-  };
-
   // Filtrar por cargo
   const filterByCargo = () => {
     const paraRemover = leads.filter(l =>
@@ -398,14 +406,13 @@ export default function CasaCirceCRM() {
     if (selected && idsRemover.has(selected)) setSelected(null);
     setLeads(prev => {
       const next = prev.filter(l => !idsRemover.has(l.id));
-      localStorage.setItem("casacirce-leads", JSON.stringify(next));
-      console.log("salvando:", next.length);
+      apiSaveLeads(next).catch(console.error);
       return next;
     });
     showToast(`${paraRemover.length} lead${paraRemover.length > 1 ? "s" : ""} removido${paraRemover.length > 1 ? "s" : ""}.`);
   };
 
-  // CSV
+  // CSV import
   const handleCSV = e => {
     const file = e.target.files[0]; if (!file) return;
     e.target.value = "";
@@ -422,8 +429,7 @@ export default function CasaCirceCRM() {
     const comResponsavel = csvPending.map(l => ({ ...l, conexao: responsavel }));
     setLeads(prev => {
       const next = [...prev, ...comResponsavel];
-      try { localStorage.setItem("casacirce-leads", JSON.stringify(next)); }
-      catch {}
+      apiSaveLeads(next).catch(console.error);
       return next;
     });
     showToast(`${comResponsavel.length} leads importados para ${responsavel}`);
@@ -436,16 +442,12 @@ export default function CasaCirceCRM() {
     try {
       let contactId = l.hsContactId;
       let dealId    = l.hsDealId;
-
       if (!contactId) {
         const cd = await hsCreateContact(l);
         if (cd.id) {
           contactId = cd.id;
           const dd = await hsCreateDeal(l, contactId);
-          if (dd.id) {
-            dealId = dd.id;
-            await hsAssociate(contactId, dealId);
-          }
+          if (dd.id) { dealId = dd.id; await hsAssociate(contactId, dealId); }
           await hsAddNote(contactId,
             `Lead criado via Casa Circe CRM\n\nSegmento: ${l.segmento}\nTensão: ${l.tensao || "—"}\nScore: ${l.score}/10\nResponsável: ${l.conexao}`
           );
@@ -453,9 +455,7 @@ export default function CasaCirceCRM() {
             historico: [...(l.historico||[]), { data: new Date().toLocaleDateString("pt-BR"), texto: "Criado no HubSpot" }]
           });
           showToast("Contato e deal criados no HubSpot ✓");
-        } else {
-          throw new Error(cd.message || "Erro ao criar contato");
-        }
+        } else throw new Error(cd.message || "Erro ao criar contato");
       } else {
         await hsUpdateDeal(dealId, l);
         await hsAddNote(contactId, `Atualização via CRM: estágio ${STAGES.find(s=>s.id===l.estagio)?.label} | Score ${l.score}/10`);
@@ -464,77 +464,54 @@ export default function CasaCirceCRM() {
         });
         showToast("Deal atualizado no HubSpot ✓");
       }
-    } catch (err) {
-      showToast("Erro: " + (err.message || "verifique o token"), "err");
-    }
+    } catch (err) { showToast("Erro: " + (err.message || "verifique o token"), "err"); }
     setHsLoad(false);
   };
 
-  // AI: qualificar
-  const aiQualify = async (l) => {
-    setAiLoad(p => ({...p, qualify: true}));
-    try {
-      const text = await callClaude([{ role: "user", content:
-        `Analise este lead do LinkedIn para a Casa Circe (consultoria estratégia de marca + marketing digital, clientes D2C R$5M-100M).\n\nNome: ${l.nome}\nCargo: ${l.cargo}\nEmpresa: ${l.empresa}\nSetor informado: ${l.setor}\n\nRetorne SOMENTE JSON válido:\n{"segmento":"D2C em platô"|"Em transição"|"Serviços"|"Familiar"|"Indefinido","setor":"Beleza"|"SaaS"|"D2C"|"Serviços"|"Saúde"|"Tecnologia"|"Varejo"|"Outro","faturamento":"< R$ 5M"|"R$ 5M–20M"|"R$ 20M–100M"|"> R$ 100M","tensao":"hipótese específica 1 frase","fitRationale":"justificativa 2 linhas"}`
-      }],
-      "Analista estratégico Casa Circe. SOMENTE JSON válido, sem markdown.");
-      const parsed = JSON.parse(text.replace(/```json|```/g,"").trim());
-      updateLead(l.id, {
-        segmento: parsed.segmento || l.segmento,
-        setor:    parsed.setor    || l.setor,
-        faturamento: parsed.faturamento || l.faturamento,
-        tensao:   parsed.tensao   || TENSIONS[parsed.segmento] || "",
-        estagio:  Math.max(l.estagio, 2),
-      });
-      setAiOut(p => ({...p, qualify: parsed.fitRationale}));
-    } catch (e) { console.error('[aiQualify] erro:', e?.message, e); setAiOut(p => ({...p, qualify: "Erro: " + (e?.message || "desconhecido")})); }
-    setAiLoad(p => ({...p, qualify: false}));
-  };
-
-  // AI: abordagem
-  const aiApproach = async (l) => {
-    setAiLoad(p => ({...p, approach: true}));
-    try {
-      const text = await callClaude([{ role: "user", content:
-        `Gere mensagem de abordagem LinkedIn para:\nNome: ${l.nome}\nCargo: ${l.cargo}\nEmpresa: ${l.empresa}\nSegmento: ${l.segmento}\nTensão: ${l.tensao}\nQuem aborda: ${l.conexao === "Nathalia" ? "Nathalia Pivati" : "Marina Maia Ribeiro"}`
-      }],
-      `Você é ${l.conexao === "Nathalia" ? "Nathalia Pivati" : "Marina Maia Ribeiro"} da Casa Circe (consultoria estratégia de marca + marketing digital).
-REGRAS: Direto, sem bajulação, sem "parabéns pelo conteúdo". Referência específica ao perfil/empresa. Sem pitch, sem proposta, sem preço. Tensão implícita, nunca diagnóstico dado. Máx 5 linhas. Objetivo: gerar resposta.`);
-      setAiOut(p => ({...p, approach: text}));
-      updateLead(l.id, { estagio: Math.max(l.estagio, 3) });
-    } catch { setAiOut(p => ({...p, approach: "Erro ao gerar abordagem."})); }
-    setAiLoad(p => ({...p, approach: false}));
-  };
-
-  // AI: briefing reunião
-  const aiBriefing = async (l) => {
-    setAiLoad(p => ({...p, briefing: true}));
-    try {
-      const text = await callClaude([{ role: "user", content:
-        `Briefing de primeira reunião para:\n${l.nome} | ${l.cargo} | ${l.empresa}\nSegmento: ${l.segmento} | Setor: ${l.setor}\nTensão: ${l.tensao}\n\nInclua: hipótese de espiral (Verdade/Tensão/Promessa preliminar), 4 perguntas extratoras, referências de mercado do setor, encaminhamento para Diagnóstico Estratégico (R$4k-6k, 3-4 semanas).`
-      }],
-      "Você é a inteligência estratégica da Casa Circe. Tom estratégico, sem jargão de agência, sem linguagem motivacional.");
-      setAiOut(p => ({...p, briefing: text}));
-    } catch { setAiOut(p => ({...p, briefing: "Erro ao gerar briefing."})); }
-    setAiLoad(p => ({...p, briefing: false}));
-  };
-
-  const addTestLead = () => {
-    const t = {
-      id: `test_${Date.now()}`, nome: "Ana Beatriz Costa", empresa: "Lumina Skincare",
-      cargo: "CEO & Founder", setor: "Beleza", faturamento: "R$ 20M–100M",
-      conexao: "Marina", segmento: "D2C em platô",
-      tensao: "Entre a mídia paga que escalou e a saturação que mata o próximo ciclo.",
-      estagio: 2, proximaAcao: "", canal: "LinkedIn", historico: [],
-      url: "", hsContactId: null, hsDealId: null,
+  // Claude Workspace: preparar prompt
+  const preparePrompt = (action, l) => {
+    const prompts = {
+      qualify:  promptQualificar(l),
+      approach: promptAbordagem(l),
+      briefing: promptBriefing(l),
     };
-    t.score = calcScore(t);
-    setLeads(prev => {
-      const next = [...prev, t];
-      try { localStorage.setItem("casacirce-leads", JSON.stringify(next)); }
-      catch {}
-      return next;
-    });
+    setCwAction(action);
+    setCwPrompt(prompts[action]);
+    setCwResponse("");
+    setTab("agente");
+  };
+
+  // Claude Workspace: aplicar resposta
+  const applyResponse = (l) => {
+    if (!cwResponse.trim()) return showToast("Cole a resposta do Claude antes.", "err");
+    if (cwAction === "qualify") {
+      try {
+        const parsed = JSON.parse(cwResponse.replace(/```json|```/g, "").trim());
+        updateLead(l.id, {
+          segmento:    parsed.segmento    || l.segmento,
+          setor:       parsed.setor       || l.setor,
+          faturamento: parsed.faturamento || l.faturamento,
+          tensao:      parsed.tensao      || TENSIONS[parsed.segmento] || "",
+          estagio:     Math.max(l.estagio, 2),
+        });
+        setAiOut(p => ({...p, qualify: parsed.fitRationale || ""}));
+        showToast("Qualificação aplicada!");
+      } catch { showToast("JSON inválido. Verifique a resposta.", "err"); return; }
+    } else if (cwAction === "approach") {
+      setAiOut(p => ({...p, approach: cwResponse}));
+      updateLead(l.id, { estagio: Math.max(l.estagio, 3) });
+      showToast("Abordagem salva!");
+    } else if (cwAction === "briefing") {
+      setAiOut(p => ({...p, briefing: cwResponse}));
+      showToast("Briefing salvo!");
+    }
+    setCwAction(null);
+    setCwPrompt("");
+    setCwResponse("");
+  };
+
+  const copyPrompt = () => {
+    navigator.clipboard.writeText(cwPrompt).then(() => showToast("Prompt copiado!"));
   };
 
   const today = new Date().toISOString().split("T")[0];
@@ -549,7 +526,7 @@ REGRAS: Direto, sem bajulação, sem "parabéns pelo conteúdo". Referência esp
         <header className="hdr">
           <div className="hdr-brand">
             <img src="/logo.png" alt="Casa Circe" style={{height:36}} />
-            <span className="hdr-sub">CRM · HubSpot</span>
+            <span className="hdr-sub">CRM · Local CSV</span>
           </div>
           <div className="hdr-stats">
             {[
@@ -605,9 +582,9 @@ REGRAS: Direto, sem bajulação, sem "parabéns pelo conteúdo". Referência esp
                 <div style={{fontSize:12}}>CSV LinkedIn</div>
                 <div style={{fontSize:10,marginTop:3,color:C.textMuted}}>Clique para selecionar</div>
               </div>
-              <button className="btn btn-g" style={{width:"100%",marginTop:7,justifyContent:"center",fontSize:11}} onClick={addTestLead}>
-                + Lead de teste
-              </button>
+              <div style={{fontSize:10,color:C.textMuted,marginTop:8,textAlign:"center",lineHeight:1.4}}>
+                Dados salvos em <code style={{fontSize:10}}>data/leads.csv</code>
+              </div>
             </div>
           </aside>
 
@@ -622,30 +599,15 @@ REGRAS: Direto, sem bajulação, sem "parabéns pelo conteúdo". Referência esp
                 <option value="low">Baixa prioridade (1-4)</option>
                 <option value="none">Sem score (0)</option>
               </select>
-              {bulkProgress ? (
-                <>
-                  <span className="sp"/>
-                  <span style={{fontSize:12,color:C.textDim,whiteSpace:"nowrap"}}>
-                    Qualificando {bulkProgress.current}/{bulkProgress.total}
-                  </span>
-                  <button className="btn btn-s" onClick={()=>{ bulkCancelRef.current = true; }}>Parar</button>
-                </>
-              ) : (
-                <>
-                  {leads.filter(l => l.estagio === 0).length > 0 && (
-                    <button className="btn btn-s" onClick={qualifyAll} style={{whiteSpace:"nowrap"}}>
-                      ◎ Qualificar todos ({leads.filter(l => l.estagio === 0).length})
-                    </button>
-                  )}
-                  {leads.length > 0 && (
-                    <button className="btn btn-s" onClick={filterByCargo} style={{whiteSpace:"nowrap",color:C.red,borderColor:C.red+"66"}}>
-                      ✕ Filtrar por cargo
-                    </button>
-                  )}
-                </>
+              {leads.length > 0 && (
+                <button className="btn btn-s" onClick={filterByCargo} style={{whiteSpace:"nowrap",color:C.red,borderColor:C.red+"66"}}>
+                  ✕ Filtrar por cargo
+                </button>
               )}
             </div>
-            {filtered.length === 0 ? (
+            {loading ? (
+              <div className="empty"><span className="sp"/><div style={{fontSize:12,marginTop:8}}>Carregando leads...</div></div>
+            ) : filtered.length === 0 ? (
               <div className="empty">
                 <div style={{fontSize:28,marginBottom:10,opacity:.3}}>◎</div>
                 <div style={{fontSize:13,color:C.textDim,marginBottom:5}}>Nenhum lead</div>
@@ -660,7 +622,7 @@ REGRAS: Direto, sem bajulação, sem "parabéns pelo conteúdo". Referência esp
                   {filtered.map(l => {
                     const stage = STAGES.find(s=>s.id===l.estagio);
                     return (
-                      <tr key={l.id} className={`lr${selected===l.id?" sel":""}`} onClick={()=>{setSelected(l.id);setTab("perfil");setAiOut({});}}>
+                      <tr key={l.id} className={`lr${selected===l.id?" sel":""}`} onClick={()=>{setSelected(l.id);setTab("perfil");setAiOut({});setCwAction(null);}}>
                         <td><div className="ln">{l.nome}</div><div className="lc">{l.cargo} · {l.empresa}</div></td>
                         <td><span className="tag">{l.segmento}</span></td>
                         <td><span className="badge" style={{background:(stage?.color||C.textMuted)+"22",color:stage?.color||C.textMuted}}>{stage?.label}</span></td>
@@ -692,6 +654,11 @@ REGRAS: Direto, sem bajulação, sem "parabéns pelo conteúdo". Referência esp
                 <div className="dh">
                   <div className="dname">{lead.nome}</div>
                   <div className="dmeta">{lead.cargo} · {lead.empresa}</div>
+                  {lead.url && (
+                    <a href={lead.url} target="_blank" rel="noreferrer" style={{fontSize:10,color:C.accentDim,display:"block",marginTop:3}}>
+                      Ver perfil LinkedIn ↗
+                    </a>
+                  )}
                   {lead.hsContactId && (
                     <div className="hs-synced" style={{marginTop:5}}>
                       <span className="pulse"/> HubSpot #{lead.hsContactId}
@@ -775,36 +742,77 @@ REGRAS: Direto, sem bajulação, sem "parabéns pelo conteúdo". Referência esp
 
                   {tab === "agente" && (<>
                     <div style={{fontSize:11,color:C.textMuted,lineHeight:1.6}}>
-                      Cada ação usa o método da Casa Circe e avança o lead no funil automaticamente.
+                      Clique em "Preparar" para gerar o prompt. Cole no chat do Claude, receba a resposta e aplique aqui.
                     </div>
+
+                    {/* Ação 1: Qualificar */}
                     <div className="fg">
                       <div className="fl">1 · Qualificar e Mapear Tensão</div>
-                      <div style={{fontSize:11,color:C.textMuted,marginBottom:7}}>Identifica segmento, tensão e score de fit pelo perfil.</div>
-                      <button className="btn btn-s" onClick={()=>aiQualify(lead)} disabled={aiLoad.qualify} style={{width:"100%",justifyContent:"center"}}>
-                        {aiLoad.qualify?<span className="sp"/>:"◎"} {aiLoad.qualify?"Analisando...":"Qualificar lead"}
+                      <div style={{fontSize:11,color:C.textMuted,marginBottom:6}}>Identifica segmento, tensão e score de fit pelo perfil.</div>
+                      <button className="btn btn-s" onClick={()=>preparePrompt("qualify", lead)} style={{width:"100%",justifyContent:"center"}}>
+                        ◎ Preparar prompt
                       </button>
                       {aiOut.qualify && <div style={{marginTop:7}}><div className="aiol"><span>◈</span>Análise</div><div className="aio">{aiOut.qualify}</div></div>}
                     </div>
                     <div className="div"/>
+
+                    {/* Ação 2: Abordagem */}
                     <div className="fg">
                       <div className="fl">2 · Gerar Abordagem LinkedIn</div>
-                      <div style={{fontSize:11,color:C.textMuted,marginBottom:7}}>Mensagem personalizada baseada na tensão. Sem pitch.</div>
-                      <button className="btn btn-s" onClick={()=>aiApproach(lead)} disabled={aiLoad.approach||!lead.tensao} style={{width:"100%",justifyContent:"center"}}>
-                        {aiLoad.approach?<span className="sp"/>:"✦"} {aiLoad.approach?"Gerando...":"Gerar abordagem"}
+                      <div style={{fontSize:11,color:C.textMuted,marginBottom:6}}>Mensagem personalizada baseada na tensão. Sem pitch.</div>
+                      <button className="btn btn-s" onClick={()=>preparePrompt("approach", lead)} disabled={!lead.tensao} style={{width:"100%",justifyContent:"center"}}>
+                        ✦ Preparar prompt
                       </button>
                       {!lead.tensao&&<div style={{fontSize:10,color:C.red,marginTop:3}}>Mapeie a tensão antes.</div>}
                       {aiOut.approach && <div style={{marginTop:7}}><div className="aiol"><span>◈</span>Abordagem</div><div className="aio">{aiOut.approach}</div></div>}
                     </div>
                     <div className="div"/>
+
+                    {/* Ação 3: Briefing */}
                     <div className="fg">
                       <div className="fl">3 · Briefing de Reunião</div>
-                      <div style={{fontSize:11,color:C.textMuted,marginBottom:7}}>Espiral preliminar, perguntas extratoras, encaminhamento para Diagnóstico.</div>
-                      <button className="btn btn-s" onClick={()=>aiBriefing(lead)} disabled={aiLoad.briefing||lead.estagio<4} style={{width:"100%",justifyContent:"center"}}>
-                        {aiLoad.briefing?<span className="sp"/>:"⬡"} {aiLoad.briefing?"Preparando...":"Gerar briefing"}
+                      <div style={{fontSize:11,color:C.textMuted,marginBottom:6}}>Espiral preliminar, perguntas extratoras, Diagnóstico.</div>
+                      <button className="btn btn-s" onClick={()=>preparePrompt("briefing", lead)} disabled={lead.estagio<4} style={{width:"100%",justifyContent:"center"}}>
+                        ⬡ Preparar prompt
                       </button>
                       {lead.estagio<4&&<div style={{fontSize:10,color:C.textMuted,marginTop:3}}>Disponível a partir de "Conversa Ativa".</div>}
                       {aiOut.briefing && <div style={{marginTop:7}}><div className="aiol"><span>◈</span>Briefing</div><div className="aio">{aiOut.briefing}</div></div>}
                     </div>
+
+                    {/* Claude Workspace */}
+                    {cwAction && (
+                      <div className="claude-workspace">
+                        <div className="cw-label">
+                          ◈ Claude Workspace —{" "}
+                          {cwAction === "qualify" ? "Qualificar" : cwAction === "approach" ? "Abordagem" : "Briefing"}
+                        </div>
+                        <div className="fg">
+                          <div className="fl">1. Copie o prompt e cole no chat do Claude</div>
+                          <div className="prompt-box">{cwPrompt}</div>
+                          <button className="btn btn-s" style={{marginTop:4,alignSelf:"flex-start"}} onClick={copyPrompt}>
+                            ⧉ Copiar prompt
+                          </button>
+                        </div>
+                        <div className="fg">
+                          <div className="fl">2. Cole a resposta do Claude aqui</div>
+                          <textarea
+                            className="fta"
+                            rows={4}
+                            placeholder={cwAction === "qualify" ? '{"segmento":"...","setor":"...","faturamento":"...","tensao":"...","fitRationale":"..."}' : "Cole a resposta aqui..."}
+                            value={cwResponse}
+                            onChange={e=>setCwResponse(e.target.value)}
+                          />
+                        </div>
+                        <div style={{display:"flex",gap:6}}>
+                          <button className="btn btn-p" style={{flex:1,justifyContent:"center"}} onClick={()=>applyResponse(lead)}>
+                            Aplicar resposta
+                          </button>
+                          <button className="btn btn-g" onClick={()=>{setCwAction(null);setCwPrompt("");setCwResponse("");}}>
+                            ✕
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </>)}
 
                   {tab === "histórico" && (<>
@@ -834,6 +842,7 @@ REGRAS: Direto, sem bajulação, sem "parabéns pelo conteúdo". Referência esp
           </aside>
         </div>
 
+        {/* Modal: responsável CSV */}
         {csvPending && (
           <div className="moverlay">
             <div className="modal">
